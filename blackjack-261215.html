@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>21點練習器</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,"Noto Sans TC",sans-serif;background:#0d3b2a;color:#f4f1e8;padding:14px}
+.wrap{max-width:860px;margin:0 auto}
+h1{font-size:20px;margin:0 0 10px}
+.bar{display:flex;flex-wrap:wrap;gap:14px;background:#0a2c20;padding:10px 14px;border-radius:10px;margin-bottom:12px;font-size:14px}
+.bar b{color:#ffd76a}
+.table{background:#11523a;border-radius:12px;padding:14px;margin-bottom:12px}
+h2,h3{font-size:14px;margin:0 0 8px;font-weight:600}
+.cards{display:flex;gap:6px;flex-wrap:wrap;min-height:76px}
+.card{width:52px;height:74px;background:#fff;color:#111;border-radius:6px;display:flex;flex-direction:column;align-items:center;justify-content:center;font-weight:700;font-size:18px;box-shadow:0 1px 3px #0006}
+.card.red{color:#c1272d}.card .suit{font-size:20px}
+.card.back{background:repeating-linear-gradient(45deg,#2a4d9b,#2a4d9b 6px,#1f3b78 6px,#1f3b78 12px)}
+.hand{padding:8px;border-radius:8px;margin-top:8px;border:2px solid transparent}
+.hand.active{border-color:#ffd76a;background:#0a2c2033}
+.ctrl{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+button{font:inherit;padding:8px 14px;border:0;border-radius:8px;background:#ffd76a;color:#2a2100;font-weight:600;cursor:pointer}
+button:disabled{opacity:.4;cursor:not-allowed}
+button.sec{background:#2d6b52;color:#f4f1e8}
+input{font:inherit;padding:7px 9px;border-radius:8px;border:1px solid #2d6b52;background:#0a2c20;color:#f4f1e8;width:110px}
+#msg{min-height:24px;margin-bottom:10px;color:#ffe9a8}
+.box{background:#0a2c20;border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:13px;line-height:1.7}
+#history{max-height:220px;overflow:auto}
+label{font-size:13px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>21點練習器</h1>
+<div class="bar"><b id="rules"></b></div>
+<div class="bar">
+ <div>本金 <b id="bank"></b></div>
+ <div>剩餘牌數 <b id="left"></b></div>
+ <div>戰績 <b id="record"></b></div>
+</div>
+<div class="table">
+ <h2>莊家｜<span id="dt">—</span> <small id="dealerNote"></small></h2>
+ <div class="cards" id="dealer"></div>
+ <div id="players"></div>
+</div>
+<div id="msg"></div>
+<div class="ctrl">
+ <label>下注 NT$ <input id="bet" type="number" min="50" step="50" value="800"></label>
+ <button id="start">發牌</button>
+ <button id="hit" class="sec">要牌</button>
+ <button id="stand" class="sec">停牌</button>
+ <button id="double" class="sec">加倍</button>
+ <button id="split" class="sec">分牌</button>
+ <button id="next" class="sec">下一局</button>
+</div>
+<div class="ctrl">
+ <button id="shuffle" class="sec">重新洗牌（312張）</button>
+ <label>重設本金 NT$ <input id="resetAmt" type="number" min="50" step="50" value="9200"></label>
+ <button id="reset" class="sec">重設本金與戰績</button>
+</div>
+<div class="box"><b>規則開關</b>（發牌中不可更改）<br>
+ <label><input type="checkbox" id="s17" checked style="width:auto"> 莊家軟 17 停牌（S17；取消勾選＝H17，莊家軟 17 要牌）</label><br>
+ <label><input type="checkbox" id="tl" style="width:auto"> 除 Blackjack 外，平手算莊家贏（莊家優勢約 9%，策略會自動改變）</label>
+</div>
+<div class="box"><b>策略評比</b><div id="eval">莊家開牌結算後才顯示。</div></div>
+<div class="box"><b>歷史紀錄</b><div id="history">尚無紀錄</div></div>
+</div>
+<script>
+(()=>{
+const $=x=>document.getElementById(x),suits=['♠','♥','♦','♣'],ranks=['A','2','3','4','5','6','7','8','9','10','J','Q','K'];
+const DEFAULT_BANK=9200;
+let S17=true,TL=false;
+let shoe=[],bank=DEFAULT_BANK,stats={w:0,l:0,p:0},round=0,history=[],hands=[],dealer=[],active=0,phase='idle',decisions=[];
+const cash=n=>(n<0?'-':'')+'NT$'+Math.abs(Math.round(n)).toLocaleString('en-US');
+const sgn=n=>(n>=0?'+':'')+cash(n);
+function persist(){try{localStorage.setItem('bjstate',JSON.stringify({bank,stats,round,history,S17,TL}))}catch{}}
+function restore(){try{const s=JSON.parse(localStorage.getItem('bjstate'));if(s){bank=s.bank??DEFAULT_BANK;stats=s.stats??stats;round=s.round??0;history=s.history??[];S17=s.S17??true;TL=s.TL??false}}catch{}}
+function rnd(n){const lim=Math.floor(4294967296/n)*n;let x;do{x=crypto.getRandomValues(new Uint32Array(1))[0]}while(x>=lim);return x%n}
+function shuffle(){shoe=[];for(let d=0;d<6;d++)for(const s of suits)for(const r of ranks)shoe.push({r,s});for(let i=shoe.length-1;i>0;i--){const a=rnd(i+1);[shoe[i],shoe[a]]=[shoe[a],shoe[i]]}}
+function draw(){if(!shoe.length)shuffle();return shoe.pop()}
+function val(cs){let n=0,a=0;cs.forEach(c=>{if(c.r==='A'){n+=11;a++}else n+=['K','Q','J'].includes(c.r)?10:+c.r});while(n>21&&a){n-=10;a--}return{n,soft:a>0}}
+function up(){const r=dealer[0].r;return r==='A'?11:['K','Q','J'].includes(r)?10:+r}
+function pair(cs){if(cs.length!==2)return null;const f=x=>['K','Q','J'].includes(x)?10:(x==='A'?'A':+x);return f(cs[0].r)===f(cs[1].r)?f(cs[0].r):null}
+function bj(h){return h.cards.length===2&&val(h.cards).n===21&&!h.split}
+const TB={"s17":{"h":"HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHDDDDHHHHHDDDDDDDDHHDDDDDDDDDHHHSSSHHHHHSSSSSHHHHHSSSSSHHHHHSSSSSHHHHHSSSSSHHHHHSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS","s":"HHHHHHHHHHHHHDDHHHHHHHHDDHHHHHHHDDDHHHHHHHDDDHHHHHHDDDDHHHHHSEEEESSHHHSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS","p":"PPPPPP----PPPPPP-------PP---------------PPPPP-----PPPPPP----PPPPPPPPPPPPPPP-PP------------PPPPPPPPPP","e":-0.0057},"s17_tl":{"h":"HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHDDHHHHHDDDDDDDHHHDDDDDDDDDHSSSSSHHHHHSSSSSHHHHHSSSSSHHHHHSSSSSHHHSHSSSSSHSSSHSSSSSSSSSHSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS","s":"HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHDHHHHHHHHDDHHHHHHHHDDHHHHHSEEEESHHHHSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS","p":"--PPP-------PPP--------------------------PPPP------PPPP-----PPPPPPP---PPPPP-P-------------PPPPPPPPPP","e":-0.09385},"h17":{"h":"HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHDDDDHHHHHDDDDDDDDHHDDDDDDDDDDHHSSSHHHHHSSSSSHHHHHSSSSSHHHHHSSSSSHHHHHSSSSSHHHHHSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS","s":"HHHHDHHHHHHHHDDHHHHHHHHDDHHHHHHHDDDHHHHHHHDDDHHHHHHDDDDHHHHHEEEEESSHHHSSSSESSSSSSSSSSSSSSSSSSSSSSSSS","p":"PPPPPP----PPPPPP-------PP---------------PPPPP-----PPPPPP----PPPPPPPPPPPPPPP-PP------------PPPPPPPPPP","e":-0.00789},"h17_tl":{"h":"HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHDDHHHHHDDDDDDDHHHDDDDDDDDDHSSSSSHHHHHSSSSSHHHHHSSSSSHHHHHSSSSSHHHSHSSSSSHSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS","s":"HHHHHHHHHHHHHHHHHHHHHHHHDHHHHHHHHHDHHHHHHHHDDHHHHHHHHDDHHHHHHDDDESHHHHSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS","p":"--PPP-------PPP---------P----------------PPPP------PPPP-----PPPPPPP---PPPPP-P-------------PPPPPPPPPP","e":-0.09583}};
+function rk(){return (S17?'s17':'h17')+(TL?'_tl':'')}
+function advice(cs,u,canD=true,canS=true){
+ const v=val(cs),t=v.n,p=pair(cs),T=TB[rk()],j=u-2;
+ if(canS&&p!==null){const c=p==='A'?11:p;if(T.p[(c-2)*10+j]==='P')return'分牌'}
+ const m={S:'停牌',H:'要牌'};let x;
+ if(v.soft&&t>=12)x=T.s[(t-12)*10+j];else x=T.h[(Math.max(t,4)-4)*10+j];
+ if(x==='D')return canD?'加倍':'要牌';
+ if(x==='E')return canD?'加倍':'停牌';
+ return m[x]}
+function card(c,hide=false){const e=document.createElement('div');e.className='card'+(c&&['♥','♦'].includes(c.s)?' red':'')+(hide?' back':'');if(!hide)e.innerHTML='<span>'+c.r+'</span><span class="suit">'+c.s+'</span>';return e}
+function ruleText(){return '6副牌・莊家軟17'+(S17?'停牌':'要牌')+'・分牌後可加倍・'+(TL?'平手(非Blackjack)算莊家贏':'平手退注')+'・理論莊家優勢約 '+(-TB[rk()].e*100).toFixed(2)+'%'}
+function render(){
+ $('rules').textContent=ruleText();$('s17').disabled=phase==='playing';$('tl').disabled=phase==='playing';
+ $('bank').textContent=cash(bank);$('left').textContent=shoe.length;$('record').textContent=`${stats.w}勝 ${stats.l}敗 ${stats.p}平`;
+ $('dealer').innerHTML='';dealer.forEach((c,i)=>$('dealer').append(card(c,phase==='playing'&&i===1)));
+ $('dt').textContent=dealer.length?(phase==='playing'?'?':val(dealer).n):'—';
+ $('dealerNote').textContent=phase==='playing'?'明牌 '+up()+' 點':'';
+ $('players').innerHTML='';
+ hands.forEach((h,i)=>{const d=document.createElement('div');d.className='hand'+(phase==='playing'&&i===active?' active':'');
+  const t=document.createElement('h3');t.textContent=`玩家第${i+1}手｜${val(h.cards).n}點｜下注 ${cash(h.bet)}${h.done?'｜完成':''}`;
+  const cs=document.createElement('div');cs.className='cards';h.cards.forEach(c=>cs.append(card(c)));d.append(t,cs);$('players').append(d)});
+ const playing=phase==='playing',h=hands[active],ok=playing&&h&&!h.done;
+ $('hit').disabled=!ok;$('stand').disabled=!ok;
+ $('double').disabled=!ok||h.cards.length!==2||h.doubled||h.aces||bank<h.bet;
+ $('split').disabled=!ok||!pair(h.cards)||hands.length>=4||bank<h.bet||h.aces;
+ $('start').disabled=playing;$('next').disabled=phase!=='done';$('shuffle').disabled=playing}
+function say(s){$('msg').textContent=s}
+function logDecision(a){const h=hands[active];decisions.push({idx:active,cards:h.cards.slice(),up:up(),action:a,canD:h.cards.length===2&&bank>=h.bet,canS:!!pair(h.cards)&&hands.length<4&&bank>=h.bet})}
+function nextHand(){while(active<hands.length&&hands[active].done)active++;if(active>=hands.length){active=Math.min(active,hands.length-1);settle()}else say(`輪到第 ${active+1} 手。`)}
+function start(){
+ if(phase==='playing')return;
+ const b=+$('bet').value;
+ if(bank<50){say('本金不足 NT$50，請在下方重設本金。');return}
+ if(!b||b<50||b%50||b>bank){say('下注須為至少 NT$50 的 50 元倍數，且不能超過本金。');return}
+ if(shoe.length<78)shuffle();
+ round++;decisions=[];
+ hands=[{cards:[draw(),draw()],bet:b,done:false,doubled:false,split:false,aces:false}];
+ dealer=[draw(),draw()];bank-=b;active=0;phase='playing';
+ $('eval').textContent='莊家開牌結算後才顯示。';
+ persist();
+ if(bj(hands[0])||val(dealer).n===21){hands[0].done=true;settle()}else say('請選擇要牌、停牌、加倍或分牌。');
+ render()}
+function hit(){const h=hands[active];logDecision('要牌');h.cards.push(draw());if(val(h.cards).n>=21)h.done=true;if(h.done)nextHand();else say('已要牌，請繼續決定。');render()}
+function stand(){logDecision('停牌');hands[active].done=true;nextHand();render()}
+function dbl(){const h=hands[active];logDecision('加倍');bank-=h.bet;h.bet*=2;h.doubled=true;h.cards.push(draw());h.done=true;nextHand();render()}
+function split(){
+ const h=hands[active];logDecision('分牌');
+ const a=h.cards[0],b=h.cards[1],aces=a.r==='A'&&b.r==='A';
+ bank-=h.bet;h.cards=[a,draw()];h.split=true;h.aces=aces;h.done=aces;
+ hands.splice(active+1,0,{cards:[b,draw()],bet:h.bet,done:aces,doubled:false,split:true,aces});
+ if(aces){say('A 分牌：每手各補一張牌後停牌。');nextHand()}else say('已分牌，請依序操作各手牌。');
+ render()}
+function settle(){
+ if(phase==='done')return;
+ phase='done';
+ let dv=val(dealer);
+ const dealerBJ=dealer.length===2&&dv.n===21;
+ if(!dealerBJ&&hands.some(h=>val(h.cards).n<=21&&!bj(h))){
+  while(dv.n<17||(!S17&&dv.n===17&&dv.soft)){dealer.push(draw());dv=val(dealer)}}
+ const dealerBust=dv.n>21;
+ let net=0;const results=[];
+ hands.forEach((h,i)=>{
+  const p=val(h.cards).n;let d,res;
+  if(p>21){d=-h.bet;res='爆牌'}
+  else if(bj(h)){if(dealerBJ){d=0;res='平'}else{d=h.bet*1.5;res='Blackjack'}}
+  else if(dealerBJ){d=-h.bet;res='敗'}
+  else if(dealerBust||p>dv.n){d=h.bet;res='勝'}
+  else if(p<dv.n){d=-h.bet;res='敗'}
+  else if(TL){d=-h.bet;res='平手判莊家贏'}else{d=0;res='平'}
+  bank+=h.bet+d;net+=d;
+  results.push(`第${i+1}手 ${p}點 ${res}（${sgn(d)}）`)});
+ stats[net>0?'w':net<0?'l':'p']++;
+ const lines=decisions.map(x=>{const a=advice(x.cards,x.up,x.canD,x.canS);return `第${x.idx+1}手：${x.cards.map(c=>c.r+c.s).join('、')} 對莊家 ${x.up}｜你選${x.action}，建議${a}：${x.action===a?'✔ 符合':'✘ 不符合'}`});
+ $('eval').innerHTML=lines.length?lines.map(x=>'<div>'+x+'</div>').join(''):'本局沒有需評比的操作。';
+ history.unshift(`第${round}局｜${results.join('；')}｜淨額 ${sgn(net)}｜本金 ${cash(bank)}`);
+ history=history.slice(0,60);
+ $('history').innerHTML=history.map(x=>'<div>'+x+'</div>').join('');
+ say(`莊家 ${dv.n} 點${dealerBust?'（爆牌）':dealerBJ?'（Blackjack）':''}。${results.join('；')}。本局淨額 ${sgn(net)}。`);
+ persist();render()}
+function reshuffle(){if(phase==='playing')return;shuffle();say('已重新洗牌，剩餘 312 張。');render()}
+function resetAll(){
+ const amt=Math.floor(+$('resetAmt').value);
+ if(!amt||amt<50){say('重設本金至少 NT$50。');return}
+ if(!confirm(`確定將本金重設為 ${cash(amt)} 並清除戰績與紀錄？`))return;
+ bank=amt;stats={w:0,l:0,p:0};round=0;history=[];hands=[];dealer=[];phase='idle';decisions=[];
+ shuffle();persist();
+ $('history').textContent='尚無紀錄';$('eval').textContent='莊家開牌結算後才顯示。';
+ say(`已重設本金為 ${cash(bank)}，並重新洗牌。`);render()}
+$('start').onclick=start;$('hit').onclick=hit;$('stand').onclick=stand;$('double').onclick=dbl;$('split').onclick=split;
+$('next').onclick=()=>{phase='idle';hands=[];dealer=[];say('輸入下注金額，開始新局。');render()};
+$('s17').onchange=()=>{S17=$('s17').checked;persist();render()};$('tl').onchange=()=>{TL=$('tl').checked;persist();render()};
+$('shuffle').onclick=reshuffle;$('reset').onclick=resetAll;
+restore();shuffle();
+$('resetAmt').value=DEFAULT_BANK;$('s17').checked=S17;$('tl').checked=TL;
+if(history.length)$('history').innerHTML=history.map(x=>'<div>'+x+'</div>').join('');
+render();say(`已載入本金 ${cash(bank)}。開始新局即可遊玩。`);
+})();
+</script>
+</body>
+</html>
